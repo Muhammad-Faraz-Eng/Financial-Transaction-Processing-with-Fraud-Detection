@@ -1,0 +1,28 @@
+# Environment and secrets
+.env
+.env.*
+.env.local
+
+# DBT artifacts
+dbt/finance_project/target/
+dbt/finance_project/run/
+dbt/finance_project/dbt_packages/
+
+# Postgres & Kafka local volumes
+infrastructure/postgres/data/
+infrastructure/zookeeper/
+infrastructure/kafka/data/
+infrastructure/pgadmin/
+
+# Python caches
+__pycache__/
+*.pyc
+
+# IDE/OS
+.vscode/
+.idea/
+.DS_Store
+
+# Logs
+**/logs/
+

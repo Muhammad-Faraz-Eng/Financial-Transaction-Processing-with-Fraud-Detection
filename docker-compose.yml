@@ -1,0 +1,175 @@
+services:
+  postgres:  # Postgres database service
+    image: postgres:15  # Use official Postgres version 15 image
+    container_name: postgres  # Name the container "postgres"
+    shm_size: '512m'
+    env_file: .env  # Load environment variables from .env file
+    ports:
+      - '5432:5432'  # Map host port 5432 to container port 5432
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}  # Database user from .env
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}  # Database password from .env
+      POSTGRES_DB: ${POSTGRES_DB}  # Database name from .env
+    volumes:
+      - ./infrastructure/postgres/data:/var/lib/postgresql/data  # Persist Postgres data on host
+      - ./infrastructure/postgres/init:/docker-entrypoint-initdb.d  # Init SQL scripts to run at container startup
+      - ./infrastructure/postgres/postgresql.conf:/etc/postgresql/postgresql.conf  # Custom Postgres config
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]  # Command to check if Postgres is healthy
+      interval: 10s  # Run healthcheck every 10 seconds
+      timeout: 5s  # Consider the check failed if it takes longer than 5 seconds
+      retries: 5  # Mark as unhealthy after 5 consecutive failures
+    networks:
+      - fin_network  # Connect Postgres to custom bridge network
+
+  pgadmin:  # PgAdmin service
+    image: dpage/pgadmin4:latest # Official PgAdmin 4 image
+    container_name: pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL}  # set in your .env
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD}  # set in your .env
+    ports:
+      - "8081:80"  # Map host port 8081 to container port 80
+    volumes:
+      - ./infrastructure/pgadmin:/var/lib/pgadmin  # Persist PgAdmin data/configs
+    depends_on:
+      - postgres  # Ensure Postgres starts first
+    networks:
+      - fin_network
+
+  zookeeper:  # Zookeeper service (Kafka dependency)
+    image: zookeeper:3.8.0  # Official Zookeeper image
+    container_name: zookeeper
+    ports:
+      - '2181:2181'  # Zookeeper client port
+    volumes:
+      - ./infrastructure/zookeeper/data:/data  # Persist Zookeeper data
+      - ./infrastructure/zookeeper/datalog:/datalog  # Persist Zookeeper transaction log
+    environment:
+      ZOO_CLIENT_PORT: 2181  # Zookeeper client port inside container
+      ZOO_TICK_TIME: 2000  # Zookeeper heartbeat interval
+      ZOO_DATA_DIR: /data  # Data storage directory inside container
+      ZOO_DATALOG_DIR: /datalog  # Transaction log directory inside container
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "2181"]  # Check if Zookeeper port is open
+      interval: 5s  # Run healthcheck every 5 seconds
+      timeout: 5s
+      retries: 5
+    networks:
+      - fin_network
+
+  kafka:  # Kafka broker service
+    image: confluentinc/cp-kafka:7.5.0  # Confluent Kafka image
+    container_name: kafka
+    depends_on:
+       zookeeper:
+          condition: service_healthy  # Kafka waits for Zookeeper to be healthy before starting
+    ports:
+      - '9092:9092'  # Map Kafka broker port
+    environment:
+      KAFKA_BROKER_ID: 1  # Broker ID
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181  # Connect to Zookeeper
+      KAFKA_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://0.0.0.0:9093  # Internal/external listeners
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:9093  # Advertised addresses for clients
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT  # Security for each listener
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL  # Use INTERNAL listener for inter-broker communication
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1  # Replication factor for offset topic
+    volumes:
+      - ./infrastructure/kafka/data:/var/lib/kafka/data  # Persist Kafka logs/data
+      - ./infrastructure/kafka/healthcheck.sh:/healthcheck.sh  # Healthcheck script inside Kafka container
+    healthcheck:
+      test: ["CMD", "/bin/bash", "/healthcheck.sh"]  # Run Kafka healthcheck script
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - fin_network
+
+  kafka_ui:  # Kafka UI for monitoring Kafka topics
+    image: provectuslabs/kafka-ui:latest  # Kafka UI image
+    container_name: kafka-ui
+    ports:
+      - '8085:8080'  # Access UI on host port 8085
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local  # Name of Kafka cluster in UI
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092  # Kafka broker address
+      KAFKA_CLUSTERS_0_ZOOKEEPER: zookeeper:2181  # Zookeeper address
+    depends_on:
+      kafka:
+        condition: service_healthy  # Wait for Kafka to be healthy
+    networks:
+      - fin_network
+
+  producer:  # Kafka producer service
+    build:
+      ./streaming/producer  # Build Dockerfile in producer folder
+    container_name: producer
+    depends_on:
+      kafka:
+        condition: service_healthy  # Wait for Kafka to be healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS}  # Kafka broker address
+      KAFKA_TOPIC: ${KAFKA_TOPIC}
+      BATCH_SIZE: ${BATCH_SIZE}
+      STREAM_INTERVAL: ${STREAM_INTERVAL}
+
+    healthcheck:
+      test: ["CMD-SHELL", "ps -ef | grep kafka_producer | grep -v grep"]  # Check if producer process is running
+      interval: 10s
+      retries: 3    
+    networks:
+      - fin_network
+
+  consumer:  # Kafka consumer service
+    build:
+      ./streaming/consumer  # Build Dockerfile in consumer folder
+    container_name: consumer
+    depends_on:
+      kafka:
+        condition: service_healthy  # Wait for Kafka
+      postgres:
+        condition: service_healthy  # Wait for Postgres
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS}  # Kafka broker
+      POSTGRES_USER: ${POSTGRES_USER}  # Postgres user
+      POSTGRES_HOST: ${POSTGRES_HOST}  # Postgres host
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}  # Postgres password
+      POSTGRES_DB: ${POSTGRES_DB}  # Postgres database
+      POSTGRES_PORT: ${POSTGRES_PORT}
+      TARGET_TABLE: ${TARGET_TABLE}
+      KAFKA_TOPIC: ${KAFKA_TOPIC}
+      BATCH_SIZE: ${BATCH_SIZE}
+      STREAM_INTERVAL: ${STREAM_INTERVAL}
+    healthcheck:
+      test: ["CMD-SHELL", "ps -ef | grep kafka_consumer | grep -v grep"]  # Check if consumer process is running
+      interval: 10s
+      retries: 3
+    networks:
+      - fin_network
+
+  dbt:
+    build: ./dbt
+    container_name: dbt
+    working_dir: /app/finance_project
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+    environment:
+      DBT_PROFILES_DIR: /root/.dbt
+
+
+    volumes:
+      - ./dbt/finance_project:/app/finance_project
+      - ./dbt/profiles.yml:/root/.dbt/profiles.yml
+
+    networks:
+      - fin_network
+    stdin_open: true
+    tty: true
+
+
+networks:
+  fin_network:
+    driver: bridge  # Create a bridge network for all services to communicate

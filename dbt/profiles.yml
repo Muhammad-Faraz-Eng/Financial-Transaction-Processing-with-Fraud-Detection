@@ -1,0 +1,12 @@
+finance_project:
+  outputs:
+    dev:
+      dbname: finance
+      host: postgres
+      pass: faraz@12
+      port: 5432
+      schema: raw
+      threads: 4
+      type: postgres
+      user: faraz
+  target: dev

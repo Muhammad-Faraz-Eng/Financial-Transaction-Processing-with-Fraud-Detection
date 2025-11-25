@@ -1,0 +1,22 @@
+sources:
+  - name: raw
+    database: finance
+    schema: raw
+    description: "Raw, immutable data from external event streams."
+    tables:
+      - name: events
+    
+  - name: bronze
+    database: finance
+    schema: bronze
+    tables: 
+      - name: region
+      - name: nation
+      - name: customer
+      - name: account
+      - name: card
+      - name: transaction
+      - name: merchant
+      - name: dispute
+      - name: fraud
+      - name: loan
